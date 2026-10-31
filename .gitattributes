@@ -1,0 +1,7 @@
+# 关掉行尾/编码规范化，保证字节原样
+* -text
+*.png binary
+*.jpg binary
+*.ogg binary
+*.jar binary
+*.zip binary
