@@ -10,6 +10,8 @@
 ![Type ASM Binary Patch](https://img.shields.io/badge/Type-ASM%20Binary%20Patch-7A5AF8?style=flat-square)
 ![Target Exposure 1.9.18](https://img.shields.io/badge/Target-exposure--1.9.18-2F81F7?style=flat-square)
 ![License 未声明](https://img.shields.io/badge/License-%E6%9C%AA%E5%A3%B0%E6%98%8E-lightgrey?style=flat-square)
+[![GitHub Stars](https://img.shields.io/github/stars/My-World-Traveling-the-World/PlainCraft-Exposure-Lightroom-Crash-Fix?style=flat-square)](https://github.com/My-World-Traveling-the-World/PlainCraft-Exposure-Lightroom-Crash-Fix/stargazers)
+[![GitHub Issues](https://img.shields.io/github/issues/My-World-Traveling-the-World/PlainCraft-Exposure-Lightroom-Crash-Fix?style=flat-square)](https://github.com/My-World-Traveling-the-World/PlainCraft-Exposure-Lightroom-Crash-Fix/issues)
 
 </div>
 
@@ -120,3 +122,12 @@ plaincraft-exposure-lightroom-crash-fix/
 ## 许可证
 
 本仓库源码与脚本中未包含 `LICENSE` 文件与许可证声明（**未声明**），仅限 PlainCraft /「云游四海」整合包内部维护与构建使用；补丁目标本身归属于上游 Exposure 模组。
+---
+
+## 🧩 云游四海生态
+
+本项目属于 **[云游四海（PlainCraft）](https://github.com/My-World-Traveling-the-World)** Minecraft 1.21.1 Fabric 开源模组生态：
+
+- 🌏 **[云游四海组织主页](https://github.com/My-World-Traveling-the-World)** — 全生态 44 个公开模组/组件索引与世界生成架构总览
+- 🔌 **[PlainCraft-Worldgen-API](https://github.com/My-World-Traveling-the-World/PlainCraft-Worldgen-API)** — 公共世界生成与负载协同前置契约（`roadweaver_api`）
+- 🌊 **[Streams-Reflowing](https://github.com/My-World-Traveling-the-World/Streams-Reflowing)** → 🏯 **[PlainCraft-Great-Wall](https://github.com/My-World-Traveling-the-World/PlainCraft-Great-Wall)** → 🛤️ **[Roadweaver-Remastered](https://github.com/My-World-Traveling-the-World/Roadweaver-Remastered)** — 主世界严格串行生成核心三部曲
