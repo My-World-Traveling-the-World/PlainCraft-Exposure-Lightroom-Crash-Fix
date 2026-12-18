@@ -10,3 +10,9 @@ logs/
 .idea/
 *.iml
 .vscode/
+*.jar
+__pycache__/
+*.pyc
+*.class
+.DS_Store
+Thumbs.db

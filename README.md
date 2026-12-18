@@ -1,12 +1,27 @@
-# plaincraft-exposure-lightroom-crash-fix
+<div align="center">
 
-拾光定影（Exposure）**暗房快速切换照片崩溃**修复 —— 对第三方 jar 的定点字节码补丁。
+# PlainCraft Exposure Lightroom Crash Fix
 
-## 症状
+**拾光定影（Exposure）暗房快速切换照片崩溃修复 —— 定点 ASM 字节码补丁**
 
-群友在暗房（Lightroom）里**快速连续切换照片**时闪退，可复现，已触发两次。
+![Minecraft 1.21.1](https://img.shields.io/badge/Minecraft-1.21.1-62B47A?style=flat-square)
+![Loader Fabric](https://img.shields.io/badge/Loader-Fabric-DBD0B4?style=flat-square)
+![Java 21+](https://img.shields.io/badge/Java-21%2B-ED8B00?style=flat-square)
+![Type ASM Binary Patch](https://img.shields.io/badge/Type-ASM%20Binary%20Patch-7A5AF8?style=flat-square)
+![Target Exposure 1.9.18](https://img.shields.io/badge/Target-exposure--1.9.18-2F81F7?style=flat-square)
+![License 未声明](https://img.shields.io/badge/License-%E6%9C%AA%E5%A3%B0%E6%98%8E-lightgrey?style=flat-square)
 
-```
+</div>
+
+---
+
+## 简介
+
+本仓库不是独立加载的 Fabric 模组，而是一个**离线 ASM 字节码补丁器**，用于直接修补上游 `exposure-fabric-1.21.1-1.9.18` JAR，解决玩家在暗房（Lightroom）界面**快速连续切换照片**时触发的客户端闪退。
+
+### 崩溃症状与堆栈
+
+```text
 [Render thread/ERROR]: Reported exception thrown!
 net.minecraft.class_148: mouseClicked event handler
 Caused by: java.lang.IndexOutOfBoundsException: Index -1 out of bounds for length 16
@@ -15,150 +30,93 @@ Caused by: java.lang.IndexOutOfBoundsException: Index -1 out of bounds for lengt
     at io.github.mortuusars.exposure.client.gui.screen.LightroomScreen.method_25402(LightroomScreen.java:402)
 ```
 
-- 版本：`exposure-fabric-1.21.1-1.9.18`
-- 玩家：`Yumi_33`；机器 `i5-12600KF / RTX 4060 Laptop`
-- 日志：`C:\Users\18364\Desktop\latest.log`（2026-09-26，闪退于 `15:33:22`）
+## 根因分析
 
-## 根因（三层，均已用字节码/运行时取证）
+1. **`FilmItem.hasFrameAt` 缺失负索引下界校验（根因）**：默认实现仅检查 `getStoredFrames(stack).size() > index`。当胶片共有 16 帧时，`16 > -1` 恒为 `true`，导致 `-1` 通过守卫并在后续 `getStoredFrames(stack).get(-1)` 处抛出越界异常。
+2. **`LightroomScreen.changeFrame` 同步竞态**：`PREVIOUS` 分支依赖服务端同步的容器槽位值判断是否为 `0`，而实际索引写入本地 `LightroomBlockEntity`。快速连点时状态短暂不同步，减 `1` 后可能将 `-1` 传入 `setSelectedFrameIndex`。
+3. **只修 `hasFrameAt` 会残留脏字段**：`setSelectedFrameIndex(int)` 在守卫之前就会执行 `putfield selectedFrameIndex`，因此需要同步对负输入做下界钳制。
 
-**① `FilmItem.hasFrameAt` 的守卫对负索引完全失效（真正的缺陷点）**
+## ASM 字节码补丁机制
 
-`FilmItem.java:48` 的默认实现是：
+补丁入口为 [ExposureLightroomPatch.java](src/main/java/local/plaincraftexposurelightroomfix/ExposureLightroomPatch.java)，基于 **ASM Tree API**（`ClassReader` -> `ClassNode` -> `ClassWriter(ClassWriter.COMPUTE_MAXS)`）对目标 JAR 进行逐条目复制与定点改写：
 
-```java
-default boolean hasFrameAt(ItemStack stack, int index) {
-    return getStoredFrames(stack).size() > index;   // 只比 size，不检查 index >= 0
-}
+- **最小改动策略**：仅使用 `COMPUTE_MAXS` 重算操作数栈与局部变量上限，其余方法的 `StackMapTable` 原样保留，在新增守卫分支后显式插入 `FrameNode(Opcodes.F_SAME)`。
+- **逐条目时间戳与内容隔离**：仅修改 2 个目标类文件，其余所有条目原封不动保留时间与字节。
+
+| 补丁项 | 目标类与方法（Intermediary） | 插入字节码前缀 | 语义效果 |
+| --- | --- | --- | --- |
+| **A（根因守卫）** | `FilmItem.hasFrameAt(Lnet/minecraft/class_1799;I)Z` | `ILOAD 2; IFGE original; ICONST_0; IRETURN` | 等价于 `if (index < 0) return false;`，拒绝负索引，`index >= 0` 路径逐指令不变 |
+| **C（防脏状态）** | `LightroomBlockEntity.setSelectedFrameIndex(I)V` | `ILOAD 1; IFGE original; ICONST_0; ISTORE 1` | 等价于 `if (index < 0) index = 0;`，防止 `-1` 写入 `selectedFrameIndex` 字段 |
+
+```mermaid
+flowchart LR
+    IN["基线 JAR (exposure-fabric-1.21.1-1.9.18)"] --> PATCH["ExposureLightroomPatch"]
+    PATCH --> OUT["补丁版 JAR"]
+    IN --> T1["PatchSelfTest: 指令前缀 + BasicVerifier 数据流校验"]
+    OUT --> T1
+    IN --> T2["RuntimeBehaviorTest: 动态代理执行 hasFrameAt 默认方法"]
+    OUT --> T2
+    OUT --> T3["javap -p -c 反汇编 + 全条目 SHA-256 隔离比对"]
 ```
 
-`size() = 16 > -1` **恒为 true** ⇒ 传 `-1` 也放行。于是上层接着执行
-`getStoredFrames(stack).get(-1)` → `IndexOutOfBoundsException: Index -1`。
+## 基线 JAR 与环境要求
 
-**② `changeFrame` 的 `PREVIOUS` 分支没有下界夹取**
+- **目标基线 JAR**：`exposure-fabric-1.21.1-1.9.18.jar`（已验证原版 SHA-256：`4F6E74DDAF1FD7FE86FF4748553C959F4C5C3A32708B7C9AB93BF0873337D51C`；若缺失 `FilmItem.class` 或 `LightroomBlockEntity.class` 或目标方法签名不匹配，补丁器将主动抛错退出）。
+- **工具链依赖**：JDK 21（`javac`、`java`、`javap`）、ASM JARs（`build_patch.py` 通过 `ASM_DIR` 加载）、以及运行 `RuntimeBehaviorTest` 时用于类型解析的 Fabric Intermediary Minecraft 1.21.1 JAR（可通过 `-DmcJar=<路径>` 覆盖）。
+- **注意**：[build_patch.py](build_patch.py) 与 [RuntimeBehaviorTest.java](src/test/java/local/plaincraftexposurelightroomfix/RuntimeBehaviorTest.java) 中包含环境相关的默认工具路径；若在其他机器运行，请按实际环境调整工具路径或传入 `-DmcJar`。
 
-`LightroomScreen.java:416-430`：
+## 构建与全量验证
 
-```
-PREVIOUS 分支：getSelectedFrame() != 0 就继续 → 但减 1 后可能是 -1
-NEXT   分支：用 getSelectedFrame() == totalFramesCount-1 判上界
-```
-
-`getSelectedFrame()` 走的是**服务端同步**来的 `data` 槽位
-（`LightroomBlockEntity$1.method_17390` → `class_3913` 容器数据），
-而真正做 `List.get()` 用的是**本地** `LightroomBlockEntity.getSelectedFrameIndex()`。
-两者在快速连点时会短暂不同步 ⇒ `-1` 得以下传。
-
-**③ 为什么"切快一点"才崩**：慢速点击时每次都有足够时间完成服务端同步，
-只有连续快速切换才会落进上述同步窗口。
-
-> ⚠️ 上游 1.9.19（2026-09-23）的 changelog **没有**任何 Lightroom / 越界相关修复，
-> 升级不能解决本问题。本补丁针对 1.9.18 制作。
-
-## 补丁内容（A + C）
-
-| # | 目标 | 注入 | 作用 |
-|---|---|---|---|
-| **A** | `FilmItem.hasFrameAt(ItemStack,int)` | `if (index < 0) return false;` | **根因修复**：拒绝非法负索引 |
-| **C** | `LightroomBlockEntity.setSelectedFrameIndex(int)` | `if (index < 0) index = 0;` | **防脏状态**：该方法在守卫**之前**就 `putfield selectedFrameIndex`，只修 A 会残留永久 `-1` 字段（后续 NEXT 从 -1 起算，状态错乱） |
-
-两者都是**只收紧非法输入**：`index >= 0` 的合法路径逐指令不变。
-
-### 补丁后字节码
-
-```
-public default boolean hasFrameAt(net.minecraft.class_1799, int);
-   0: iload_2
-   1: ifge          6          <-- 新增
-   4: iconst_0                 <-- 新增
-   5: ireturn                  <-- 新增
-   6: aload_0                  <-- 以下为原逻辑，未改
-   7: aload_1
-   8: invokeinterface getStoredFrames
-  13: invokeinterface List.size
-  18: iload_2
-  19: if_icmple     26
-  ...
-
-public void setSelectedFrameIndex(int);
-   0: iload_1
-   1: ifge          6          <-- 新增
-   4: iconst_0                 <-- 新增
-   5: istore_1                 <-- 新增
-   6: aload_0                  <-- 以下为原逻辑，未改
-   7: getfield      selectedFrameIndex
-  10: iload_1
-  11: if_icmpeq     23
-  14: aload_0
-  15: iload_1
-  16: putfield      selectedFrameIndex
-  19: aload_0
-  20: invokevirtual stopPrintingProcess
-```
-
-## 构建 / 验证
+使用 [build_patch.py](build_patch.py) 执行一键编译、打补丁与 6 步自动校验（任一步失败即非零退出）：
 
 ```powershell
 chcp 65001 | Out-Null
 $env:PYTHONIOENCODING='utf-8'
-python build_patch.py `
-  "D:\minecraft\Plain Craft Launcher 2\.minecraft\versions\【云游四海】WAYFARING\mods\[拾光定影] exposure-fabric-1.21.1-1.9.18.jar" `
-  ".\build\exposure-fabric-1.21.1-1.9.18-plaincraft-lightroom-crashfix.jar"
+python build_patch.py "<原版 exposure jar 路径>" ".\build\exposure-fabric-1.21.1-1.9.18-plaincraft-lightroom-crashfix.jar"
 ```
 
-脚本做 6 件事，任一步失败即非零退出并打印「请勿部署」：
+### 验证内容与测试套件
 
-1. `javac` 编译补丁器与自检（JDK 21 + 本机缓存 ASM 9.10.1，**全程离线**）
-2. 对原版 jar 打补丁（ASM tree API，`COMPUTE_MAXS`，逐条目复制、保留时间戳）
-3. **PatchSelfTest**：指令级断言（前缀逐条比对）+ `BasicVerifier` 数据流校验
-4. **RuntimeBehaviorTest**：**真正加载并执行**补丁后的默认方法本体
-5. 反汇编展示两处注入
-6. 逐条目 SHA-256 比对，断言**只有目标 2 个类**变化
+| 验证步骤 | 实现位置 | 检查内容 |
+| --- | --- | --- |
+| **1. 离线编译** | [build_patch.py](build_patch.py) | 使用 JDK 21 + ASM 编译补丁器与两个测试类 |
+| **2. 定点改写** | [ExposureLightroomPatch.java](src/main/java/local/plaincraftexposurelightroomfix/ExposureLightroomPatch.java) | 注入补丁 A 与补丁 C 并生成输出 JAR |
+| **3. 指令与数据流自检** | [PatchSelfTest.java](src/test/java/local/plaincraftexposurelightroomfix/PatchSelfTest.java) | 使用 ASM `BasicVerifier` 对原版与补丁版方法做栈/局部变量自洽校验，并逐条断言前缀指令与原逻辑保留（原版与补丁版合计 22 项断言） |
+| **4. 运行时行为验证** | [RuntimeBehaviorTest.java](src/test/java/local/plaincraftexposurelightroomfix/RuntimeBehaviorTest.java) | 现场生成 `net.minecraft.class_1799` 存根 JAR，用 `URLClassLoader` + 动态代理 `InvocationHandler.invokeDefault` 真正执行 `FilmItem.hasFrameAt`，对比原版与补丁版在 `index = -1, 0, 1, 15, 16` 的返回值（10 项断言） |
+| **5. 字节码反汇编** | [build_patch.py](build_patch.py) | 调用 `javap -p -c` 输出两处注入后的真实字节码 |
+| **6. 逐条目 SHA-256 比对** | [build_patch.py](build_patch.py) | 断言总条目数一致且**仅有** `FilmItem.class` 与 `LightroomBlockEntity.class` 发生字节变化 |
 
-### 验证结果（2026-09-26）
+### 历史验证记录（基于 1.9.18 基线）
 
-- PatchSelfTest：**22 / 22 通过**（含原版反证：原版无该守卫）
-- RuntimeBehaviorTest：**10 / 10 通过** —— 真正执行字节码的结果：
+- `PatchSelfTest`：22 / 22 通过
+- `RuntimeBehaviorTest`：10 / 10 通过（`index = -1` 由原版 `true` 修正为 `false`，`0 / 1 / 15` 保持 `true`，`16` 保持 `false`）
+- 产物条目数：`1187 -> 1187`，补丁版 JAR SHA-256：`6D6544029E009F6A0EFB93C35F0860F5440D74BC265B5411D758576CF96DF642`
 
-  | `index` | 补丁版 | 原版 | 说明 |
-  |---|---|---|---|
-  | **-1** | **false** | **true** | 崩溃输入：原版放行（根因），补丁版拒绝 |
-  | 0 / 1 / 15 | true | true | 合法下标，**两版行为完全一致** |
-  | 16 | false | false | 上界越界，**两版行为完全一致** |
+### 部署与回退
 
-- 条目数 1187 → 1187，字节变化仅 `FilmItem.class`、`LightroomBlockEntity.class`
-
-> RuntimeBehaviorTest 需要真实 intermediary MC jar 仅用于**解析类型**（`-DmcJar=` 可覆盖），
-> 不需要启动游戏。
-
-## 产物
-
-- **原版 SHA-256**：`4F6E74DDAF1FD7FE86FF4748553C959F4C5C3A32708B7C9AB93BF0873337D51C`
-- **补丁版 SHA-256**：`6D6544029E009F6A0EFB93C35F0860F5440D74BC265B5411D758576CF96DF642`
-- 文件名：`exposure-fabric-1.21.1-1.9.18-plaincraft-lightroom-crashfix.jar`（**故意与上游原名不同**：
-  本补丁直接替换第三方主 jar，改名可在 mods 目录里一眼区分，避免与将来上游升级混淆）
-- 部署位置：客户端 mods（原 jar 转 `.bak`）+ 内置服务端需同步（Exposure 是双端 mod）
+- **部署**：Exposure 为双端模组，需要将输出的 `exposure-fabric-1.21.1-1.9.18-plaincraft-lightroom-crashfix.jar` 替换原版 JAR（建议将原版重命名为 `.bak` 保留），并同步至客户端与服务端（或内置服务端）`mods` 目录。
+- **回退**：移除补丁 JAR 并恢复原版 `exposure-fabric-1.21.1-1.9.18.jar` 即可。
 
 ## 目录结构
 
-```
+```text
 plaincraft-exposure-lightroom-crash-fix/
-├── src/main/java/local/plaincraftexposurelightroomfix/
-│   └── ExposureLightroomPatch.java    # ASM 补丁器（源码保留）
-├── src/test/java/local/plaincraftexposurelightroomfix/
-│   ├── PatchSelfTest.java             # 指令断言 + 数据流校验
-│   └── RuntimeBehaviorTest.java       # 运行时行为验证
-├── build_patch.py                     # 一键构建 + 全量验证
-└── README.md
+├── .github/
+│   ├── ISSUE_TEMPLATE/
+│   │   ├── bug_report.md
+│   │   └── feature_request.md
+│   └── PULL_REQUEST_TEMPLATE.md
+├── src/
+│   ├── main/java/local/plaincraftexposurelightroomfix/
+│   │   └── ExposureLightroomPatch.java   # ASM 字节码补丁器
+│   └── test/java/local/plaincraftexposurelightroomfix/
+│       ├── PatchSelfTest.java            # 指令级断言 + BasicVerifier 数据流校验
+│       └── RuntimeBehaviorTest.java      # 动态代理执行默认方法验证
+├── .gitattributes
+├── .gitignore
+└── build_patch.py                        # 一键构建与 6 步自动校验脚本
 ```
 
-## 回退
+## 许可证
 
-客户端 mods 内 `[拾光定影] exposure-fabric-1.21.1-1.9.18.jar.bak` 改回活动名，
-并移除补丁版 jar 即可。
-
-## 待真机验证
-
-进暗房 → **快速连续切换照片**（原本的复现操作，连点十余次），确认：
-1. 不再闪退；
-2. 正常切换（index 0..15）照片显示与之前完全一致；
-3. 切到第一张后再按"上一张"（原本触发 -1 的路径）不崩、画面保持在第 0 张。
+本仓库源码与脚本中未包含 `LICENSE` 文件与许可证声明（**未声明**），仅限 PlainCraft /「云游四海」整合包内部维护与构建使用；补丁目标本身归属于上游 Exposure 模组。
